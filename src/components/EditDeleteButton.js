@@ -1,0 +1,939 @@
+import React, { useState } from "react";
+import AuthService from '../services/authService';
+
+const EditDeleteButton = ({ 
+  recipe, 
+  inventory = [],
+  onEditRecipe, 
+  onDeleteRecipe 
+}) => {
+  const [isEditing, setIsEditing] = useState(false);
+  const [editData, setEditData] = useState({
+    subCategory: recipe?.subCategory || "",
+    description: recipe?.description || "",
+    ingredients: Array.isArray(recipe?.ingredients) ? [...recipe.ingredients] : [],
+    order: recipe?.order || "1"
+  });
+  const [inventorySearch, setInventorySearch] = useState("");
+
+  // Safety check - if recipe is undefined, don't render anything
+  if (!recipe) {
+    console.warn('EditDeleteButton: recipe prop is undefined');
+    return null;
+  }
+
+  const handleEditClick = () => {
+    setIsEditing(true);
+    setEditData({
+      subCategory: recipe.subCategory || "",
+      description: recipe.description || "",
+      ingredients: Array.isArray(recipe.ingredients) ? [...recipe.ingredients] : [],
+      order: recipe.order || "1"
+    });
+  };
+
+  const handleCancelEdit = () => {
+    setIsEditing(false);
+    setEditData({
+      subCategory: recipe.subCategory || "",
+      description: recipe.description || "",
+      ingredients: Array.isArray(recipe.ingredients) ? [...recipe.ingredients] : [],
+      order: recipe.order || "1"
+    });
+  };
+
+  const handleSaveEdit = () => {
+    if (!editData.subCategory.trim() || !editData.description.trim() || editData.ingredients.length === 0) {
+      alert("Please fill in all required fields and select at least one ingredient.");
+      return;
+    }
+
+    const updatedRecipe = {
+      ...recipe,
+      subCategory: editData.subCategory.trim(),
+      description: editData.description.trim(),
+      ingredients: editData.ingredients.map(ing => ({
+        ...ing,
+        qty: ing.qty || "0",
+        baseQty: ing.baseQty || "0" // Store base quantity for calculations
+      })),
+      order: editData.order || "1",
+      updatedAt: new Date().toISOString()
+    };
+
+    if (onEditRecipe) {
+      onEditRecipe(updatedRecipe);
+    }
+
+    setIsEditing(false);
+    alert("Recipe updated successfully!");
+  };
+
+  const handleDeleteClick = async () => {
+    const proceed = window.confirm(`Are you sure you want to delete the recipe "${recipe.description}"?`);
+    if (!proceed) return;
+    const entered = window.prompt('Enter your login password to confirm deletion:');
+    if (!entered) return;
+    try {
+      await AuthService.login('Vamshi', entered);
+    } catch (e) {
+      alert('Password incorrect. Deletion cancelled.');
+      return;
+    }
+    if (onDeleteRecipe) {
+      onDeleteRecipe(recipe.id);
+    }
+  };
+
+  const handleAddIngredientFromInventory = (inventoryItem) => {
+    const alreadyAdded = editData.ingredients.some(ing => ing.id === inventoryItem.id);
+    if (alreadyAdded) {
+      // Remove ingredient if already added (deselect)
+      const updatedIngredients = editData.ingredients.filter(ing => ing.id !== inventoryItem.id);
+      setEditData(prev => ({
+        ...prev,
+        ingredients: updatedIngredients
+      }));
+    } else {
+      // Add ingredient if not already added
+      setEditData(prev => ({
+        ...prev,
+        ingredients: [...prev.ingredients, { 
+          name: inventoryItem.name, 
+          qty: "0", 
+          baseQty: "0", // Store base quantity
+          id: inventoryItem.id,
+          unit: inventoryItem.unit 
+        }]
+      }));
+    }
+    
+    // Clear search box after selection
+    setInventorySearch('');
+  };
+
+  // Handle Enter key in search box
+  const handleSearchKeyDown = (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      
+      // Get filtered ingredients that are not already selected
+      const availableIngredients = inventory.filter(item => {
+        const matchesSearch = inventorySearch.trim().length > 0 && 
+          item.name.toLowerCase().includes(inventorySearch.toLowerCase());
+        const isAlreadySelected = editData.ingredients.some(ing => 
+          ing.id === item.id || 
+          (ing.name && item.name && ing.name.toLowerCase() === item.name.toLowerCase())
+        );
+        return matchesSearch && !isAlreadySelected;
+      });
+
+      // If only one ingredient is available, select it
+      if (availableIngredients.length === 1) {
+        handleAddIngredientFromInventory(availableIngredients[0]);
+      }
+    }
+  };
+
+  // Handle Enter key in table inputs (move to next input horizontally)
+  const handleTableInputEnter = (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      const current = e.currentTarget;
+      const currentRow = current.closest('tr');
+      const currentCell = current.closest('td');
+      const cellIndex = Array.from(currentRow.children).indexOf(currentCell);
+      
+      // Find next input in the same row
+      const nextCell = currentRow.children[cellIndex + 1];
+      if (nextCell) {
+        const nextInput = nextCell.querySelector('input');
+        if (nextInput) {
+          nextInput.focus();
+          nextInput.select();
+        }
+      }
+    }
+  };
+
+  const handleIngredientChange = (index, field, value) => {
+    const updated = [...editData.ingredients];
+    if (field === "qty") {
+      // When changing quantity in edit mode, this should be the base quantity (for 1 unit)
+      // The scaled quantity will be calculated based on order
+      updated[index].baseQty = value;
+      // Calculate the scaled quantity based on current order
+      const orderValue = parseFloat(editData.order) || 1;
+      updated[index].qty = (parseFloat(value) * orderValue).toString();
+    } else {
+      updated[index][field] = value;
+    }
+    setEditData(prev => ({
+      ...prev,
+      ingredients: updated
+    }));
+  };
+
+
+
+  const handleOrderChange = (value) => {
+    const orderValue = parseFloat(value) || 0;
+    setEditData(prev => ({
+      ...prev,
+      order: value,
+      ingredients: prev.ingredients.map(ing => ({
+        ...ing,
+        qty: (parseFloat(ing.baseQty || 0) * orderValue).toString()
+      }))
+    }));
+  };
+
+  // Calculate total quantity based on order
+  const calculateTotalQty = () => {
+    const orderValue = parseFloat(editData.order) || 0;
+    return orderValue.toFixed(2);
+  };
+
+  // Calculate scaled ingredient quantities
+  const getScaledQuantity = (ingredient) => {
+    const orderValue = parseFloat(editData.order) || 0;
+    const baseQty = parseFloat(ingredient.baseQty || 0);
+    return (baseQty * orderValue).toFixed(2);
+  };
+
+  if (isEditing) {
+    return (
+      <div style={{
+        position: 'fixed',
+        top: 0,
+        left: 0,
+        right: 0,
+        bottom: 0,
+        background: 'rgba(0, 0, 0, 0.5)',
+        display: 'flex',
+        justifyContent: 'center',
+        alignItems: 'center',
+        zIndex: 1000
+      }}>
+        <div style={{
+          backgroundColor: 'white',
+          borderRadius: '8px',
+          width: '90vw',
+          maxWidth: '1200px',
+          maxHeight: '90vh',
+          overflowY: 'auto',
+          overflowX: 'hidden',
+          boxShadow: '0 4px 20px rgba(0, 0, 0, 0.15)'
+        }}>
+          {/* Edit Header */}
+          <div style={{
+            background: 'linear-gradient(135deg, #E0F2F7 0%, #F0F8FF 100%)',
+            padding: '20px 30px',
+            borderTopLeftRadius: '8px',
+            borderTopRightRadius: '8px',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            borderBottom: '1px solid #dee2e6'
+          }}>
+            <h2 style={{ 
+              margin: 0, 
+              color: '#007bff', 
+              fontSize: '20px', 
+              fontWeight: '700',
+              textShadow: '0 1px 2px rgba(0, 0, 0, 0.1)'
+            }}>
+              Edit Recipe
+            </h2>
+            <div style={{ display: 'flex', gap: '12px' }}>
+              <button 
+                onClick={handleSaveEdit}
+                style={{
+                  backgroundColor: '#28a745',
+                  color: 'white',
+                  border: 'none',
+                  padding: '12px 24px',
+                  borderRadius: '6px',
+                  cursor: 'pointer',
+                  fontSize: '14px',
+                  fontWeight: '600',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '8px',
+                  transition: 'all 0.2s ease',
+                  boxShadow: '0 2px 4px rgba(40, 167, 69, 0.3)'
+                }}
+                onMouseOver={(e) => {
+                  e.target.style.backgroundColor = '#218838';
+                  e.target.style.transform = 'translateY(-1px)';
+                  e.target.style.boxShadow = '0 4px 8px rgba(40, 167, 69, 0.4)';
+                }}
+                onMouseOut={(e) => {
+                  e.target.style.backgroundColor = '#28a745';
+                  e.target.style.transform = 'translateY(0)';
+                  e.target.style.boxShadow = '0 2px 4px rgba(40, 167, 69, 0.3)';
+                }}
+              >
+                <i className="fas fa-save"></i> Save Changes
+              </button>
+              <button 
+                onClick={handleCancelEdit}
+                style={{
+                  backgroundColor: '#6c757d',
+                  color: 'white',
+                  border: 'none',
+                  padding: '12px 24px',
+                  borderRadius: '6px',
+                  cursor: 'pointer',
+                  fontSize: '14px',
+                  fontWeight: '600',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '8px',
+                  transition: 'all 0.2s ease',
+                  boxShadow: '0 2px 4px rgba(108, 117, 125, 0.3)'
+                }}
+                onMouseOver={(e) => {
+                  e.target.style.backgroundColor = '#5a6268';
+                  e.target.style.transform = 'translateY(-1px)';
+                  e.target.style.boxShadow = '0 4px 8px rgba(108, 117, 125, 0.4)';
+                }}
+                onMouseOut={(e) => {
+                  e.target.style.backgroundColor = '#6c757d';
+                  e.target.style.transform = 'translateY(0)';
+                  e.target.style.boxShadow = '0 2px 4px rgba(108, 117, 125, 0.3)';
+                }}
+              >
+                <i className="fas fa-times"></i> Cancel
+              </button>
+            </div>
+          </div>
+
+          {/* Content */}
+          <div style={{ padding: '30px' }}>
+
+          {/* Recipe Details Section */}
+          <div style={{ display: 'flex', gap: '15px', marginBottom: '20px' }}>
+            <div style={{ flex: 1 }}>
+              <label style={{ display: 'block', marginBottom: '5px', fontWeight: '600', color: '#333', fontSize: '14px' }}>
+                Sub-Category Name
+              </label>
+              <input
+                type="text"
+                placeholder="Enter sub-category name"
+                value={editData.subCategory}
+                onChange={(e) => setEditData(prev => ({ ...prev, subCategory: e.target.value }))}
+                style={{
+                  width: '100%',
+                  padding: '10px',
+                  border: '1px solid #ced4da',
+                  borderRadius: '6px',
+                  fontSize: '14px',
+                  transition: 'border-color 0.3s ease'
+                }}
+              />
+            </div>
+            <div style={{ flex: 1 }}>
+              <label style={{ display: 'block', marginBottom: '5px', fontWeight: '600', color: '#333', fontSize: '14px' }}>
+                Description
+              </label>
+              <input
+                type="text"
+                placeholder="Enter description"
+                value={editData.description}
+                onChange={(e) => setEditData(prev => ({ ...prev, description: e.target.value }))}
+                style={{
+                  width: '100%',
+                  padding: '10px',
+                  border: '1px solid #ced4da',
+                  borderRadius: '6px',
+                  fontSize: '14px',
+                  transition: 'border-color 0.3s ease'
+                }}
+              />
+            </div>
+          </div>
+
+          {/* Ingredient Selection Section */}
+          <div style={{ marginTop: '30px' }}>
+            <h5 style={{ 
+              margin: '0 0 15px 0', 
+              color: '#333', 
+              fontSize: '16px', 
+              fontWeight: '600',
+              textShadow: '0 1px 2px rgba(0, 0, 0, 0.1)'
+            }}>
+              Select Ingredients from Inventory:
+            </h5>
+            <div style={{ marginBottom: '15px' }}>
+              <input
+                type="text"
+                placeholder="Search ingredients..."
+                value={inventorySearch}
+                onChange={(e) => setInventorySearch(e.target.value)}
+                onKeyDown={handleSearchKeyDown}
+                style={{
+                  width: '100%',
+                  padding: '12px 15px',
+                  border: '1px solid #ced4da',
+                  borderRadius: '6px',
+                  fontSize: '14px',
+                  backgroundColor: 'white',
+                  transition: 'border-color 0.2s ease, box-shadow 0.2s ease',
+                  boxShadow: '0 1px 3px rgba(0, 0, 0, 0.1)'
+                }}
+                onFocus={(e) => {
+                  e.target.style.borderColor = '#007bff';
+                  e.target.style.boxShadow = '0 0 0 3px rgba(0, 123, 255, 0.1)';
+                  // Select all text when focused
+                  e.target.select();
+                }}
+                onBlur={(e) => {
+                  e.target.style.borderColor = '#ced4da';
+                  e.target.style.boxShadow = '0 1px 3px rgba(0, 0, 0, 0.1)';
+                }}
+              />
+              <div style={{ 
+                fontSize: '12px', 
+                color: '#6c757d', 
+                marginTop: '8px',
+                fontStyle: 'italic'
+              }}>
+                Type ingredient name to search and add more ingredients. Press Enter to select when only one result is shown. Selected ingredients are shown below.
+              </div>
+            </div>
+          </div>
+
+          {/* Selected ingredients - always visible */}
+          {editData.ingredients.length > 0 && (
+            <div style={{ marginTop: '25px' }}>
+              <h6 style={{ 
+                margin: '0 0 12px 0', 
+                color: '#333', 
+                fontSize: '14px', 
+                fontWeight: '600',
+                textShadow: '0 1px 2px rgba(0, 0, 0, 0.1)'
+              }}>
+                Selected Ingredients:
+              </h6>
+              <div style={{
+                display: 'flex',
+                flexWrap: 'wrap',
+                gap: '10px',
+                maxHeight: '140px',
+                overflowY: 'auto',
+                padding: '15px',
+                background: 'linear-gradient(135deg, #f8f9fa 0%, #e9ecef 100%)',
+                border: '1px solid #dee2e6',
+                borderRadius: '8px',
+                boxShadow: 'inset 0 1px 3px rgba(0, 0, 0, 0.1)'
+              }}>
+                {editData.ingredients.map((ingredient) => {
+                  return (
+                    <button
+                      key={ingredient.id}
+                      onClick={() => {
+                        // Remove ingredient from selected list
+                        const updatedIngredients = editData.ingredients.filter(ing => ing.id !== ingredient.id);
+                        setEditData(prev => ({
+                          ...prev,
+                          ingredients: updatedIngredients
+                        }));
+                      }}
+                      title={`${ingredient.name} (${ingredient.unit}) - Click to remove`}
+                      style={{
+                        position: 'relative',
+                        padding: '10px 14px',
+                        border: '2px solid #28a745',
+                        borderRadius: '6px',
+                        background: 'linear-gradient(135deg, #d4edda 0%, #c3e6cb 100%)',
+                        cursor: 'pointer',
+                        textAlign: 'left',
+                        transition: 'all 0.3s ease',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '8px',
+                        color: '#155724',
+                        fontWeight: '600',
+                        fontSize: '12px',
+                        whiteSpace: 'nowrap',
+                        boxShadow: '0 2px 4px rgba(40, 167, 69, 0.2)'
+                      }}
+                      onMouseOver={(e) => {
+                        e.target.style.borderColor = '#dc3545';
+                        e.target.style.background = '#f8d7da';
+                      }}
+                      onMouseOut={(e) => {
+                        e.target.style.borderColor = '#28a745';
+                        e.target.style.background = '#d4edda';
+                      }}
+                    >
+                      <span style={{ fontWeight: '500' }}>
+                        {ingredient.name}
+                      </span>
+                      <span style={{ fontSize: '10px', color: '#6c757d' }}>
+                        ({ingredient.unit})
+                      </span>
+                      <i className="fas fa-times" style={{
+                        color: '#dc3545',
+                        fontSize: '10px',
+                        marginLeft: '4px'
+                      }}></i>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Search for more ingredients */}
+          <div style={{ marginTop: '25px' }}>
+            <h6 style={{ 
+              margin: '0 0 12px 0', 
+              color: '#333', 
+              fontSize: '14px', 
+              fontWeight: '600',
+              textShadow: '0 1px 2px rgba(0, 0, 0, 0.1)'
+            }}>
+              Add More Ingredients:
+            </h6>
+            <div style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              gap: '10px',
+              maxHeight: '180px',
+              overflowY: 'auto',
+              padding: '15px',
+              background: 'white',
+              border: '1px solid #dee2e6',
+              borderRadius: '8px',
+              boxShadow: '0 1px 3px rgba(0, 0, 0, 0.1)'
+            }}>
+              {inventory
+                .filter(item => {
+                  const matchesSearch = inventorySearch.trim().length > 0 && 
+                    item.name.toLowerCase().includes(inventorySearch.toLowerCase());
+                  
+                  // Check if already selected by both ID and name (more robust)
+                  const isAlreadySelected = editData.ingredients.some(ing => 
+                    ing.id === item.id || 
+                    (ing.name && item.name && ing.name.toLowerCase() === item.name.toLowerCase())
+                  );
+                  
+                  // Debug logging
+                  if (item.name.toLowerCase().includes('m.sugar')) {
+                    console.log('M.SUGAR found:', {
+                      itemId: item.id,
+                      itemName: item.name,
+                      matchesSearch,
+                      isAlreadySelected,
+                      selectedIngredients: editData.ingredients.map(ing => ({ id: ing.id, name: ing.name }))
+                    });
+                  }
+                  
+                  return matchesSearch && !isAlreadySelected;
+                })
+                .slice(0, 20) // Limit to 20 results to prevent overflow
+                .map((item) => {
+                  return (
+                    <button
+                      key={item.id}
+                      onClick={() => handleAddIngredientFromInventory(item)}
+                      title={`${item.name} (${item.unit}) - Click to add`}
+                      style={{
+                        position: 'relative',
+                        padding: '10px 14px',
+                        border: '2px solid #dee2e6',
+                        borderRadius: '6px',
+                        background: 'white',
+                        cursor: 'pointer',
+                        textAlign: 'left',
+                        transition: 'all 0.3s ease',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '8px',
+                        color: '#333',
+                        fontWeight: '500',
+                        fontSize: '12px',
+                        whiteSpace: 'nowrap',
+                        boxShadow: '0 1px 3px rgba(0, 0, 0, 0.1)'
+                      }}
+                      onMouseOver={(e) => {
+                        e.target.style.borderColor = '#007bff';
+                        e.target.style.background = 'linear-gradient(135deg, #f8f9fa 0%, #e9ecef 100%)';
+                        e.target.style.boxShadow = '0 4px 8px rgba(0, 123, 255, 0.2)';
+                      }}
+                      onMouseOut={(e) => {
+                        e.target.style.borderColor = '#dee2e6';
+                        e.target.style.background = 'white';
+                        e.target.style.boxShadow = '0 1px 3px rgba(0, 0, 0, 0.1)';
+                      }}
+                    >
+                      <span style={{ fontWeight: '500' }}>
+                        {item.name}
+                      </span>
+                      <span style={{ fontSize: '10px', color: '#6c757d' }}>
+                        ({item.unit})
+                      </span>
+                      <i className="fas fa-plus" style={{
+                        color: '#007bff',
+                        fontSize: '10px',
+                        marginLeft: '4px'
+                      }}></i>
+                    </button>
+                  );
+                })}
+              {inventorySearch.trim().length === 0 && (
+                <div style={{
+                  width: '100%',
+                  textAlign: 'center',
+                  padding: '20px',
+                  color: '#6c757d',
+                  fontStyle: 'italic'
+                }}>
+                  Type ingredient name above to search and add more ingredients
+                </div>
+              )}
+              {inventorySearch.trim().length > 0 && 
+               inventory.filter(item => {
+                 const matchesSearch = item.name.toLowerCase().includes(inventorySearch.toLowerCase());
+                 const isAlreadySelected = editData.ingredients.some(ing => 
+                   ing.id === item.id || 
+                   (ing.name && item.name && ing.name.toLowerCase() === item.name.toLowerCase())
+                 );
+                 return matchesSearch && !isAlreadySelected;
+               }).length === 0 && 
+               inventory.filter(item => item.name.toLowerCase().includes(inventorySearch.toLowerCase())).length > 0 && (
+                <div style={{
+                  width: '100%',
+                  textAlign: 'center',
+                  padding: '20px',
+                  color: '#28a745',
+                  fontStyle: 'italic',
+                  fontWeight: '500'
+                }}>
+                  ✓ All matching ingredients are already selected
+                </div>
+              )}
+              {inventorySearch.trim().length > 0 && 
+               inventory.filter(item => item.name.toLowerCase().includes(inventorySearch.toLowerCase())).length === 0 && (
+                <div style={{
+                  width: '100%',
+                  textAlign: 'center',
+                  padding: '20px',
+                  color: '#6c757d',
+                  fontStyle: 'italic'
+                }}>
+                  No ingredients found matching "{inventorySearch}"
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Current Ingredients Table - at the bottom */}
+          {editData.ingredients.length > 0 && (
+            <div style={{ marginTop: '30px' }}>
+              <h5 style={{ 
+                margin: '0 0 20px 0', 
+                color: '#333', 
+                fontSize: '16px', 
+                fontWeight: '600',
+                textShadow: '0 1px 2px rgba(0, 0, 0, 0.1)'
+              }}>
+                Recipe Preview:
+              </h5>
+              <div style={{ 
+                overflowX: 'auto', 
+                overflowY: 'hidden', 
+                width: '100%',
+                borderRadius: '8px',
+                boxShadow: '0 4px 6px rgba(0, 0, 0, 0.1)'
+              }}>
+              <table style={{
+                width: '100%',
+                minWidth: '900px',
+                borderCollapse: 'collapse',
+                background: 'white',
+                borderRadius: '8px',
+                overflow: 'hidden',
+                fontFamily: 'Arial, sans-serif'
+              }}>
+                <thead>
+                  <tr>
+                    <th style={{
+                      padding: '12px 8px',
+                      textAlign: 'center',
+                      background: 'linear-gradient(135deg, #007bff 0%, #0056b3 100%)',
+                      color: 'white',
+                      fontWeight: 'bold',
+                      border: '1px solid #fff',
+                      fontSize: '14px',
+                      textShadow: '0 1px 2px rgba(0, 0, 0, 0.2)'
+                    }}>Item</th>
+                    <th style={{
+                      padding: '12px 8px',
+                      textAlign: 'center',
+                      background: 'linear-gradient(135deg, #007bff 0%, #0056b3 100%)',
+                      color: 'white',
+                      fontWeight: 'bold',
+                      border: '1px solid #fff',
+                      fontSize: '14px',
+                      textShadow: '0 1px 2px rgba(0, 0, 0, 0.2)'
+                    }}>Order</th>
+                    <th style={{
+                      padding: '12px 8px',
+                      textAlign: 'center',
+                      background: 'linear-gradient(135deg, #007bff 0%, #0056b3 100%)',
+                      color: 'white',
+                      fontWeight: 'bold',
+                      border: '1px solid #fff',
+                      fontSize: '14px',
+                      textShadow: '0 1px 2px rgba(0, 0, 0, 0.2)'
+                    }}>Per</th>
+                    <th style={{
+                      padding: '12px 8px',
+                      textAlign: 'center',
+                      background: 'linear-gradient(135deg, #007bff 0%, #0056b3 100%)',
+                      color: 'white',
+                      fontWeight: 'bold',
+                      border: '1px solid #fff',
+                      fontSize: '14px',
+                      textShadow: '0 1px 2px rgba(0, 0, 0, 0.2)'
+                    }}>Total Qty</th>
+                                         {editData.ingredients.map((ingredient, index) => (
+                       <th key={index} style={{
+                         padding: '12px 8px',
+                         textAlign: 'center',
+                         background: 'linear-gradient(135deg, #007bff 0%, #0056b3 100%)',
+                         color: 'white',
+                         fontWeight: 'bold',
+                         border: '1px solid #fff',
+                         fontSize: '12px',
+                         textShadow: '0 1px 2px rgba(0, 0, 0, 0.2)'
+                       }}>
+                         {ingredient.name.length > 10 ? ingredient.name.substring(0, 10) + '...' : ingredient.name}
+                       </th>
+                     ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td style={{
+                      padding: '8px',
+                      textAlign: 'left',
+                      border: '1px solid #ccc',
+                      fontSize: '14px'
+                    }}>
+                      {editData.description}
+                    </td>
+                    <td style={{
+                      padding: '8px',
+                      textAlign: 'center',
+                      border: '1px solid #ccc',
+                      fontSize: '14px'
+                    }}>
+                      <input
+                        type="number"
+                        placeholder="Order"
+                        min="0"
+                        step="0.01"
+                        value={editData.order}
+                        onChange={(e) => handleOrderChange(e.target.value)}
+                        onKeyDown={handleTableInputEnter}
+                        style={{
+                          width: '80px',
+                          textAlign: 'center',
+                          border: '1px solid #ced4da',
+                          borderRadius: '4px',
+                          padding: '6px 8px',
+                          fontSize: '12px',
+                          backgroundColor: 'white',
+                          transition: 'border-color 0.2s ease, box-shadow 0.2s ease'
+                        }}
+                        onFocus={(e) => {
+                          e.target.style.borderColor = '#007bff';
+                          e.target.style.boxShadow = '0 0 0 2px rgba(0, 123, 255, 0.1)';
+                          // Select all text when focused
+                          e.target.select();
+                        }}
+                        onBlur={(e) => {
+                          e.target.style.borderColor = '#ced4da';
+                          e.target.style.boxShadow = 'none';
+                        }}
+                      />
+                    </td>
+                    <td style={{
+                      padding: '8px',
+                      textAlign: 'center',
+                      border: '1px solid #ccc',
+                      fontSize: '14px'
+                    }}>
+                      1
+                    </td>
+                    <td style={{
+                      padding: '8px',
+                      textAlign: 'center',
+                      border: '1px solid #ccc',
+                      fontSize: '14px'
+                    }}>
+                      {calculateTotalQty()}
+                    </td>
+                                         {editData.ingredients.map((ingredient, index) => (
+                       <td key={index} style={{
+                         padding: '8px',
+                         textAlign: 'center',
+                         border: '1px solid #ccc',
+                         fontSize: '14px'
+                       }}>
+                         <input
+                           type="number"
+                           value={ingredient.baseQty || "0"}
+                           onChange={(e) => handleIngredientChange(index, "qty", e.target.value)}
+                           onKeyDown={handleTableInputEnter}
+                           placeholder="0"
+                           min="0"
+                           step="0.01"
+                           style={{
+                             width: '60px',
+                             textAlign: 'center',
+                             border: '1px solid #ced4da',
+                             borderRadius: '4px',
+                             padding: '6px 8px',
+                             fontSize: '12px',
+                             backgroundColor: 'white',
+                             transition: 'border-color 0.2s ease, box-shadow 0.2s ease'
+                           }}
+                           onFocus={(e) => {
+                             e.target.style.borderColor = '#007bff';
+                             e.target.style.boxShadow = '0 0 0 2px rgba(0, 123, 255, 0.1)';
+                             // Select all text when focused
+                             e.target.select();
+                           }}
+                           onBlur={(e) => {
+                             e.target.style.borderColor = '#ced4da';
+                             e.target.style.boxShadow = 'none';
+                           }}
+                         />
+                       </td>
+                     ))}
+                  </tr>
+                  
+                  {/* Totals Row */}
+                  <tr style={{ background: '#f8f9fa' }}>
+                    <td style={{
+                      padding: '8px',
+                      textAlign: 'left',
+                      border: '1px solid #ccc',
+                      fontSize: '14px',
+                      fontWeight: 'bold'
+                    }}>
+                      TOTALS
+                    </td>
+                    <td style={{
+                      padding: '8px',
+                      textAlign: 'center',
+                      border: '1px solid #ccc',
+                      fontSize: '14px',
+                      fontWeight: 'bold'
+                    }}></td>
+                    <td style={{
+                      padding: '8px',
+                      textAlign: 'center',
+                      border: '1px solid #ccc',
+                      fontSize: '14px',
+                      fontWeight: 'bold'
+                    }}></td>
+                    <td style={{
+                      padding: '8px',
+                      textAlign: 'center',
+                      border: '1px solid #ccc',
+                      fontSize: '14px',
+                      fontWeight: 'bold'
+                    }}>
+                      {calculateTotalQty()}
+                    </td>
+                                         {editData.ingredients.map((ingredient, index) => (
+                       <td key={index} style={{
+                         padding: '8px',
+                         textAlign: 'center',
+                         border: '1px solid #ccc',
+                         fontSize: '14px',
+                         fontWeight: 'bold'
+                       }}>
+                         {getScaledQuantity(ingredient)}
+                       </td>
+                     ))}
+                  </tr>
+                </tbody>
+              </table>
+              </div>
+            </div>
+          )}
+            </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div style={{
+      display: 'flex',
+      gap: '8px',
+      marginTop: '10px'
+    }}>
+      <button 
+        onClick={handleEditClick}
+        title="Edit recipe"
+        style={{
+          padding: '6px 10px',
+          border: 'none',
+          borderRadius: '4px',
+          cursor: 'pointer',
+          fontSize: '12px',
+          transition: 'all 0.3s ease',
+          display: 'flex',
+          alignItems: 'center',
+          gap: '4px',
+          background: '#007bff',
+          color: 'white'
+        }}
+        onMouseOver={(e) => {
+          e.target.style.background = '#0056b3';
+        }}
+        onMouseOut={(e) => {
+          e.target.style.background = '#007bff';
+        }}
+      >
+        <i className="fas fa-edit"></i>
+      </button>
+      
+      <button 
+        onClick={handleDeleteClick}
+        title="Delete recipe"
+        style={{
+          padding: '6px 10px',
+          border: 'none',
+          borderRadius: '4px',
+          cursor: 'pointer',
+          fontSize: '12px',
+          transition: 'all 0.3s ease',
+          display: 'flex',
+          alignItems: 'center',
+          gap: '4px',
+          background: '#dc3545',
+          color: 'white'
+        }}
+        onMouseOver={(e) => {
+          e.target.style.background = '#c82333';
+        }}
+        onMouseOut={(e) => {
+          e.target.style.background = '#dc3545';
+        }}
+      >
+        <i className="fas fa-trash"></i>
+      </button>
+    </div>
+  );
+};
+
+export default EditDeleteButton;
